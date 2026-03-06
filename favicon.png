@@ -1,0 +1,267 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class NotificationsScreen extends StatefulWidget {
+  const NotificationsScreen({super.key});
+
+  @override
+  State<NotificationsScreen> createState() => _NotificationsScreenState();
+}
+
+class _NotificationsScreenState extends State<NotificationsScreen> {
+  final SupabaseClient client = Supabase.instance.client;
+
+  bool _loading = true;
+  List<Map<String, dynamic>> _notifications = [];
+  RealtimeChannel? _channel;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchNotifications();
+    _initRealtime();
+  }
+
+  @override
+  void dispose() {
+    _channel?.unsubscribe();
+    super.dispose();
+  }
+
+  // ================= FETCH =================
+  Future<void> _fetchNotifications() async {
+    final user = client.auth.currentUser;
+    if (user == null) {
+      setState(() => _loading = false);
+      return;
+    }
+
+    try {
+      final data = await client
+          .from('notifications')
+          .select()
+          .eq('user_id', user.id)
+          .order('created_at', ascending: false);
+
+      setState(() {
+        _notifications = List<Map<String, dynamic>>.from(data);
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Lỗi tải thông báo: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  // ================= REALTIME =================
+  void _initRealtime() {
+    final user = client.auth.currentUser;
+    if (user == null) return;
+
+    _channel = client
+        .channel('notifications-${user.id}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'notifications',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: user.id,
+          ),
+          callback: (payload) {
+            setState(() {
+              _notifications.insert(
+                0,
+                Map<String, dynamic>.from(payload.newRecord),
+              );
+            });
+          },
+        )
+        .subscribe();
+  }
+
+  // ================= MARK SINGLE =================
+  Future<void> _markAsRead(int index) async {
+    final user = client.auth.currentUser;
+    if (user == null) return;
+
+    final notification = _notifications[index];
+    if (notification['is_read'] == true) return;
+
+    setState(() {
+      _notifications[index]['is_read'] = true;
+    });
+
+    try {
+      await client
+          .from('notifications')
+          .update({'is_read': true})
+          .eq('id', notification['id'])
+          .eq('user_id', user.id);
+    } catch (e) {
+      setState(() {
+        _notifications[index]['is_read'] = false;
+      });
+    }
+  }
+
+  // ================= MARK ALL =================
+  Future<void> _markAllAsRead() async {
+    final user = client.auth.currentUser;
+    if (user == null) return;
+
+    setState(() {
+      for (var n in _notifications) {
+        n['is_read'] = true;
+      }
+    });
+
+    try {
+      await client
+          .from('notifications')
+          .update({'is_read': true})
+          .eq('user_id', user.id)
+          .eq('is_read', false);
+    } catch (e) {}
+  }
+
+  // ================= TIME FORMAT =================
+  String _formatTime(String? time) {
+    if (time == null) return '';
+    final date = DateTime.parse(time).toLocal();
+    final diff = DateTime.now().difference(date);
+
+    if (diff.inMinutes < 1) return 'Vừa xong';
+    if (diff.inMinutes < 60) return '${diff.inMinutes} phút trước';
+    if (diff.inHours < 24) return '${diff.inHours} giờ trước';
+    return '${diff.inDays} ngày trước';
+  }
+
+  // ================= UI =================
+  @override
+  Widget build(BuildContext context) {
+    final hasUnread = _notifications.any((n) => n['is_read'] == false);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Thông báo'),
+        backgroundColor: Colors.white,
+        foregroundColor: Colors.black,
+        elevation: 1,
+        actions: [
+          if (hasUnread)
+            TextButton(
+              onPressed: _markAllAsRead,
+              child: const Text('Đọc tất cả'),
+            ),
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _notifications.isEmpty
+          ? const Center(child: Text('Chưa có thông báo'))
+          : RefreshIndicator(
+              onRefresh: _fetchNotifications,
+              child: ListView.separated(
+                padding: const EdgeInsets.all(16),
+                itemCount: _notifications.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (_, i) {
+                  final n = _notifications[i];
+                  final bool isRead = n['is_read'] == true;
+                  final bool isCancel = (n['title'] ?? '')
+                      .toString()
+                      .toLowerCase()
+                      .contains('hủy');
+
+                  return InkWell(
+                    onTap: () => _markAsRead(i),
+                    borderRadius: BorderRadius.circular(12),
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isRead
+                            ? Colors.white
+                            : Colors.teal.withOpacity(0.06),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border(
+                          left: BorderSide(
+                            color: isRead
+                                ? Colors.grey.shade300
+                                : (isCancel ? Colors.red : Colors.teal),
+                            width: 4,
+                          ),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.05),
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            isCancel
+                                ? Icons.cancel
+                                : Icons.notifications_active,
+                            color: isCancel ? Colors.red : Colors.teal,
+                            size: 28,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  n['title'] ?? '',
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: isRead ? Colors.grey : Colors.black,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  n['body'] ?? '',
+                                  style: TextStyle(
+                                    color: isRead
+                                        ? Colors.grey
+                                        : Colors.black87,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  _formatTime(n['created_at'] as String?),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.grey,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (!isRead)
+                            const Padding(
+                              padding: EdgeInsets.only(left: 6, top: 4),
+                              child: CircleAvatar(
+                                radius: 4,
+                                backgroundColor: Colors.red,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+    );
+  }
+}

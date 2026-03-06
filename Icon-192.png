@@ -1,0 +1,249 @@
+import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'login.dart';
+
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen({super.key});
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  // Lấy Supabase client để thao tác DB và auth
+  final SupabaseClient supabase = Supabase.instance.client;
+
+  bool isLoading = true;                        // Hiển thị loading khi tải dữ liệu
+  Map<String, dynamic>? userData;               // Lưu hồ sơ người dùng lấy từ Supabase
+
+  // Các controller điều khiển text input
+  final TextEditingController _fullNameController = TextEditingController();
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _phoneController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    fetchProfile();                             // Gọi API lấy thông tin hồ sơ khi mở màn hình
+  }
+
+  @override
+  void dispose() {
+    // Giải phóng controller để tránh leak bộ nhớ
+    _fullNameController.dispose();
+    _emailController.dispose();
+    _phoneController.dispose();
+    super.dispose();
+  }
+
+  // ===========================
+  // LẤY THÔNG TIN HỒ SƠ NGƯỜI DÙNG
+  // ===========================
+  Future<void> fetchProfile() async {
+    if (!mounted) return;                       // Nếu widget đã dispose thì không làm gì
+    setState(() => isLoading = true);           // Bật loading
+
+    final user = supabase.auth.currentUser;     // Lấy user hiện tại từ Supabase
+    if (user == null) {                         // Nếu chưa đăng nhập → kết thúc
+      setState(() => isLoading = false);
+      return;
+    }
+
+    _emailController.text = user.email ?? '';   // Gán email vào ô input
+
+    try {
+      // Lấy dòng profile từ bảng profiles theo id
+      final profile = await supabase
+          .from('profiles')
+          .select()
+          .eq('id', user.id)
+          .maybeSingle();                       // maybeSingle tránh lỗi nếu không có
+
+      if (profile != null) {
+        userData = Map<String, dynamic>.from(profile);
+
+        // Gán dữ liệu vào các ô input
+        _fullNameController.text = userData?['full_name'] ?? '';
+        _phoneController.text = userData?['phone'] ?? '';
+      }
+    } catch (e) {
+      // Nếu lỗi → báo snackbar
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Lỗi tải hồ sơ: $e')));
+      }
+    } finally {
+      // Tắt loading sau khi xong
+      if (mounted) setState(() => isLoading = false);
+    }
+  }
+
+  // ===========================
+  // CẬP NHẬT HỒ SƠ NGƯỜI DÙNG
+  // ===========================
+  Future<void> updateProfile() async {
+    if (!mounted) return;
+
+    // Kiểm tra tên không để trống
+    if (_fullNameController.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Tên không được để trống')));
+      return;
+    }
+
+    setState(() => isLoading = true);
+
+    final user = supabase.auth.currentUser;     // Lấy user đang đăng nhập
+    if (user == null) {
+      setState(() => isLoading = false);
+      return;
+    }
+
+    final newPhone = _phoneController.text.trim();
+
+    // Kiểm tra số điện thoại có bị trùng không
+    if (newPhone.isNotEmpty) {
+      final existing = await supabase
+          .from('profiles')
+          .select('id')
+          .eq('phone', newPhone)
+          .neq('id', user.id)                   // Loại bỏ bản ghi của chính user
+          .maybeSingle();
+
+      if (existing != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Số điện thoại đã tồn tại')),
+        );
+        setState(() => isLoading = false);
+        return;
+      }
+    }
+
+    // Gói dữ liệu cần cập nhật
+    final updates = {
+      'full_name': _fullNameController.text.trim(),
+      if (newPhone.isNotEmpty) 'phone': newPhone,
+    };
+
+    try {
+      // UPDATE vào bảng profiles
+      await supabase.from('profiles').update(updates).eq('id', user.id);
+
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Cập nhật thành công!')));
+
+      await fetchProfile();     // Tải lại dữ liệu mới nhất
+    } catch (e) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Cập nhật thất bại: $e')));
+    } finally {
+      if (mounted) setState(() => isLoading = false);     // Tắt loading
+    }
+  }
+
+  // ===========================
+  // ĐĂNG XUẤT
+  // ===========================
+  Future<void> signOut() async {
+    await supabase.auth.signOut();                     // Gọi API logout
+    if (!mounted) return;
+
+    // Chuyển về màn hình Login
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (context) => const LoginScreen()),
+    );
+  }
+
+  // ===========================
+  // UI
+  // ===========================
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Hồ sơ cá nhân'),
+        backgroundColor: Colors.teal,
+        foregroundColor: Colors.white,
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.logout),
+            onPressed: isLoading ? null : signOut,        // Không cho logout khi loading
+          ),
+        ],
+      ),
+
+      // Nếu đang tải → hiển thị loading
+      body: isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            // Ảnh đại diện
+            CircleAvatar(
+              radius: 50,
+              backgroundColor: Colors.teal,
+              child: const Icon(Icons.sports_tennis,
+                  size: 50, color: Colors.white),
+            ),
+
+            const SizedBox(height: 24),
+
+            // Nhập tên
+            TextField(
+              controller: _fullNameController,
+              decoration: const InputDecoration(
+                labelText: 'Tên người dùng',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.badge),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Email (không cho chỉnh)
+            TextField(
+              controller: _emailController,
+              readOnly: true,
+              decoration: const InputDecoration(
+                labelText: 'Email',
+                border: OutlineInputBorder(),
+                fillColor: Color(0xFFEFEFEF),
+                filled: true,
+                prefixIcon: Icon(Icons.email),
+              ),
+            ),
+            const SizedBox(height: 16),
+
+            // Nhập số điện thoại
+            TextField(
+              controller: _phoneController,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Số điện thoại',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.phone),
+              ),
+            ),
+            const SizedBox(height: 32),
+
+            // Nút cập nhật
+            ElevatedButton.icon(
+              onPressed: isLoading ? null : updateProfile,
+              icon: const Icon(Icons.save),
+              label:
+              Text(isLoading ? 'Đang xử lý...' : 'Cập nhật thông tin'),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size.fromHeight(50),
+                backgroundColor: Colors.teal,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
